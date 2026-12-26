@@ -49,8 +49,9 @@ implements PointCapableReader
 	private long lastRecordedTime = 0; 
 
 	/** Book-keeping data. Used for consistency when event-blocks 
-	 * happen to straddle user-specified time-boundaries. */
-	private LogEntry lastBeginEvent = null;
+	 * happen to straddle user-specified time-boundaries: the begin event of the
+	 * block that was open just before the event nextEventOnOrAfter() returned. */
+	private LogEntry openBeginEvent = null;
 
 	private boolean endComputationOccurred;
 	
@@ -69,8 +70,6 @@ implements PointCapableReader
 		sourceFile = analysis.getLog(peNum);
 		shiftAmount = analysis.tachyonShifts.getShiftAmount(peNum);
 
-		lastBeginEvent = new LogEntry();
-		lastBeginEvent.setValid(false);
 		endComputationOccurred = false;
 
 		reader = createBufferedReader(sourceFile);
@@ -186,14 +185,12 @@ implements PointCapableReader
 		data.type = (int) sc.nextLong();
 		switch (data.type) {
 		case BEGIN_IDLE:
-			lastBeginEvent.time = data.time = sc.nextLong() + shiftAmount;
-			lastBeginEvent.pe = data.pe = (int) sc.nextLong();
-			lastBeginEvent.setValid(true);
+			data.time = sc.nextLong() + shiftAmount;
+			data.pe = (int) sc.nextLong();
 			break;
 		case END_IDLE: 
 			data.time = sc.nextLong() + shiftAmount;
 			data.pe = (int) sc.nextLong();
-			lastBeginEvent.setValid(false);
 			break;
 		case BEGIN_PACK: case END_PACK:
 		case BEGIN_UNPACK: case END_UNPACK:
@@ -272,25 +269,25 @@ implements PointCapableReader
 			}
 			break;
 		case BEGIN_PROCESSING: 
-			lastBeginEvent.mtype = data.mtype = (int) sc.nextLong();
-			lastBeginEvent.entry = data.entry = (int) sc.nextLong();
-			lastBeginEvent.time = data.time = sc.nextLong() + shiftAmount;
-			lastBeginEvent.event = data.event = (int) sc.nextLong();
-			lastBeginEvent.pe = data.pe = (int) sc.nextLong();
+			data.mtype = (int) sc.nextLong();
+			data.entry = (int) sc.nextLong();
+			data.time = sc.nextLong() + shiftAmount;
+			data.event = (int) sc.nextLong();
+			data.pe = (int) sc.nextLong();
 			if (version >= 2.0) {
-				lastBeginEvent.msglen = data.msglen = (int) sc.nextLong();
+				data.msglen = (int) sc.nextLong();
 			} else {
-				lastBeginEvent.msglen = data.msglen = -1;
+				data.msglen = -1;
 			}
 			if (version >= 4.0) {
-				lastBeginEvent.recvTime = data.recvTime = sc.nextLong() + shiftAmount;
+				data.recvTime = sc.nextLong() + shiftAmount;
 				if (version < 9.0) {
-					lastBeginEvent.id[0] = data.id[0] = (int) sc.nextLong();
-					lastBeginEvent.id[1] = data.id[1] = (int) sc.nextLong();
-					lastBeginEvent.id[2] = data.id[2] = (int) sc.nextLong();
+					data.id[0] = (int) sc.nextLong();
+					data.id[1] = (int) sc.nextLong();
+					data.id[2] = (int) sc.nextLong();
 
 					if (version >= 7.0) {
-						lastBeginEvent.id[3] = data.id[3] = (int) sc.nextLong();
+						data.id[3] = (int) sc.nextLong();
 					}
 				} else {
 					// In version 9.0 and above, IDs for chare arrays have exactly as many values as they
@@ -298,23 +295,21 @@ implements PointCapableReader
 					// many dimensions it has and read that many values
 					int dimensions = stsinfo.getEntryChareDimensionsByID(data.entry);
 					for (int i = 0; i < dimensions; i++) {
-						lastBeginEvent.id[i] = data.id[i] = (int) sc.nextLong();
+						data.id[i] = (int) sc.nextLong();
 					}
 				}
 			}
 			if (version >= 6.5) {
-				lastBeginEvent.cpuStartTime = data.cpuStartTime = sc.nextLong() + shiftAmount;
+				data.cpuStartTime = sc.nextLong() + shiftAmount;
 			}
 			if (version >= 6.6) {
-				//lastBeginEvent.numPerfCounts = data.numPerfCounts = (int) sc.nextLong();
-				lastBeginEvent.numPerfCounts = data.numPerfCounts = stsinfo.getNumPerfCounts();
-				lastBeginEvent.perfCounts = new long[data.numPerfCounts];
+				//data.numPerfCounts = (int) sc.nextLong();
+				data.numPerfCounts = stsinfo.getNumPerfCounts();
 				data.perfCounts = new long[data.numPerfCounts];
 				for (int i=0; i<data.numPerfCounts; i++) {
-					lastBeginEvent.perfCounts[i] = data.perfCounts[i] = sc.nextLong();
+					data.perfCounts[i] = sc.nextLong();
 				}
 			}
-			lastBeginEvent.setValid(true);
 			break;
 		case END_PROCESSING:
 			data.mtype = (int) sc.nextLong();
@@ -338,23 +333,20 @@ implements PointCapableReader
 					data.perfCounts[i] = sc.nextLong();
 				}
 			}
-			lastBeginEvent.setValid(false);
 			break;
 		case BEGIN_TRACE: 
 			data.time = sc.nextLong() + shiftAmount;
-			// invalidates the last Begin Event. BEGIN_TRACE happens
-			// in the context of an entry method that is *not* traced.
-			// Hence when a BEGIN_TRACE event is encountered, no
-			// information is actually known about the entry method
-			// context.
-			lastBeginEvent.setValid(false);
+			// BEGIN_TRACE happens in the context of an entry method
+			// that is *not* traced. Hence when a BEGIN_TRACE event is
+			// encountered, no information is actually known about the
+			// entry method context.
 			break;
 		case END_TRACE:
 			data.time = sc.nextLong() + shiftAmount;
 			// END_TRACE happens in the context of an existing
 			// entry method and hence should logically "end" it.
 			// This means any client taking note of END_TRACE must
-			// take into account lastBeginEvent in order to get
+			// take into account the open begin event in order to get
 			// reasonable data.
 			break;
 		case MESSAGE_RECV:
@@ -435,16 +427,29 @@ implements PointCapableReader
 	public LogEntry nextEventOnOrAfter(long timestamp)
 	throws IOException, EndOfLogSuccess
 	{
-		LogEntry data = new LogEntry();
+		LogEntry open = null;
 		while (true) {
-			data = nextEvent();
+			LogEntry data = nextEvent();
 			// skip unrecognized tags
 			while (data.type == -1) {
 				data = nextEvent();
 			}
 			if (data.time >= timestamp) {
 				// found!
+				openBeginEvent = open;
 				return data;
+			}
+			switch (data.type) {
+			case BEGIN_PROCESSING:
+			case BEGIN_IDLE:
+				open = data;
+				break;
+			case END_PROCESSING:
+			case END_IDLE:
+			case BEGIN_TRACE:
+			case END_TRACE:
+				open = null;
+				break;
 			}
 		}
 	}
@@ -467,11 +472,12 @@ implements PointCapableReader
 	}
 
 	
+	/**
+	 *  Return the BEGIN_PROCESSING or BEGIN_IDLE event of the block that was open just
+	 *  before the event nextEventOnOrAfter() returned, or null if no block was open.
+	 */
 	public LogEntry getLastOpenBE() {
-		if (lastBeginEvent.isValid()) {
-			return lastBeginEvent;
-		}
-		return null;
+		return openBeginEvent;
 	}
 
 

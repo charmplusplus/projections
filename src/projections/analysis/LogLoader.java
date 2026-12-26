@@ -139,152 +139,64 @@ public class LogLoader extends ProjDefs
 
 		try {
 
-			boolean isProcessing = false;
 			TimelineEvent lastBeginTimelineEvent = null;
 
 			// Seek to time Begin
 			LE = reader.nextEventOnOrAfter(Begin);
-			LogEntry lastBeginEvent = reader.getLastOpenBE();
-			
-			if (LE.time > End) {
-				switch (LE.type) {
-				case BEGIN_PROCESSING:
-					// the whole line must be empty
-					System.out.println("finished empty timeline for " + 
-							pe);
-					return;                              
-				case END_PROCESSING:
-					// the whole line is straddled by that single entry method
-					// in this case, we know the actual bounds of the entry 
-					// method
-					if ((lastBeginEvent != null) &&
-							(lastBeginEvent.type ==BEGIN_PROCESSING) &&
-							(lastBeginEvent.entry == LE.entry)) {
-						timeline.add(TE=
-							new TimelineEvent(lastBeginEvent.time,
-									LE.time,
-									lastBeginEvent.entry,
-									lastBeginEvent.pe));
-					}
-					return;
-				case BEGIN_IDLE:
-					// the whole line must be empty
-					System.out.println("finished empty timeline for " +
-							pe);
-					return;
-				case END_IDLE:
-					// the whole line is straddled by idle time.
-					// we also know the complete bounds of the idle time.
-					if ((lastBeginEvent != null) &&
-							(lastBeginEvent.type ==BEGIN_IDLE)) {
-						timeline.add(TE=
-							new TimelineEvent(lastBeginEvent.time,
-									LE.time,
-									Analysis.IDLE_ENTRY_POINT, -1));
-					}
-					return;
-				default:
-					// some other event. If there is a lastBeginEvent, it
-					// must straddle the time range, BUT we will not know
-					// the actual end time. If not, the empty timeline is
-					// returned.
-					if (lastBeginEvent != null) {
-						switch (lastBeginEvent.type) {
-						case BEGIN_PROCESSING:
-							timeline.add(TE=
-								new TimelineEvent(lastBeginEvent.time,
-										End,
-										lastBeginEvent.entry,
-										lastBeginEvent.pe));
-							break;
-						case BEGIN_IDLE:
-							timeline.add(TE=
-								new TimelineEvent(lastBeginEvent.time,
-										End,
-										Analysis.IDLE_ENTRY_POINT, -1));
-							break;
-						}
-					} else {
-						System.out.println("finished empty timeline for " +
-								pe);
-					}
-				return;
-				}
+
+			// Start with the block that is already open at time Begin, if there is one.
+			// It ends at End unless the log says otherwise.
+			LogEntry openBE = reader.getLastOpenBE();
+			if (openBE != null && openBE.type == BEGIN_PROCESSING &&
+					openBE.entry != Analysis.IDLE_ENTRY_POINT) {
+				TE = new TimelineEvent(openBE.time, End,
+						openBE.entry, openBE.pe,
+						openBE.msglen, openBE.recvTime,
+						openBE.id, openBE.event,
+						openBE.cpuStartTime, openBE.cpuStartTime,
+						openBE.numPerfCounts,
+						openBE.perfCounts);
+				timeline.add(TE);
+				lastBeginTimelineEvent = TE;
+			} else if (openBE != null && openBE.type == BEGIN_IDLE && !MainWindow.IGNORE_IDLE) {
+				TE = new TimelineEvent(openBE.time, End, Analysis.IDLE_ENTRY_POINT, -1);
+				timeline.add(TE);
 			}
-			// Throws EndOfLogException at end of file; break if past endTime
+
+			// Throws EndOfLogException at end of file; stops when past End
 			// Note that the LE object is reused, filled with new data every iteration.
 			// Ensure that stale data from a past read for another type is not used.
 			CallStackManager cstack = new CallStackManager();
 			ObjectId tid = null;
-			while(true) {
+			while(LE.time <= End) {
 				if (LE.entry != Analysis.IDLE_ENTRY_POINT) {
 					switch (LE.type) {
 					case BEGIN_PROCESSING:
-						
-						lastBeginEvent = null;
-						if (isProcessing) {
-							// We add a "pretend" end event to accomodate
-							// the prior begin processing event.
-							if (TE != null) {
-								TE.EndTime = LE.time;
-								// If the entry was not long enough, remove it from the timeline
-								if(TE.EndTime - TE.BeginTime < minEntryDuration){
-									timeline.removeLast();
-								}
-							}
-							TE = null;
+						// Reconverse can log entry methods before the END_IDLE of the
+						// idle period they end, so a block may still be open here.
+						if (TE != null) {
+							closeBlock(TE, LE, timeline, minEntryDuration);
 						}
-						isProcessing = true;
 
 						TE = new TimelineEvent(LE.time,
 								LE.time,
 								LE.entry, LE.pe,
 								LE.msglen, LE.recvTime,
 								LE.id,LE.event,
-								LE.cpuStartTime, LE.cpuEndTime,
+								LE.cpuStartTime, LE.cpuStartTime,
 								LE.numPerfCounts,
 								LE.perfCounts);
 						timeline.add(TE);
 						lastBeginTimelineEvent = TE;
 						break;
 					case END_PROCESSING:
-						// see if this is the first END_PROCESSING event
-						// after the start time. If so, lastBeginEvent
-						// is the matching pair.
-						if ((lastBeginEvent != null) &&
-								(lastBeginEvent.type ==BEGIN_PROCESSING) &&
-								(lastBeginEvent.entry == LE.entry)) {
-
-							TE = new TimelineEvent(lastBeginEvent.time,
-									LE.time,
-									lastBeginEvent.entry,
-									lastBeginEvent.pe);
-
-							if(LE.time - lastBeginEvent.time >= minEntryDuration){
-								// Just don't add this event if it is too small. We need to create the event because other following entries might refer to it???
-								timeline.add(TE);
-							}
+					case END_IDLE:
+					case END_TRACE:
+					case END_COMPUTATION:
+						if (TE != null && endsBlock(LE, TE)) {
+							closeBlock(TE, LE, timeline, minEntryDuration);
 							TE = null;
-							isProcessing = false;
-							break;
 						}
-						lastBeginEvent = null;
-						
-						if (TE != null) {
-							TE.EndTime = LE.time;
-							TE.cpuEnd = LE.cpuEndTime;
-							// If the entry was not long enough, remove it from the timeline
-							if(TE.EndTime - TE.BeginTime < minEntryDuration){
-								timeline.removeLast();
-							}
-							for (int i = 0; i<LE.numPerfCounts; i++) {
-								TE.papiCounts[i] = LE.perfCounts[i] -
-								TE.papiCounts[i];
-							}
-							TE.compactLists();
-						}
-						TE = null;
-						isProcessing = false;
 						break;
 					
 					case USER_SUPPLIED:
@@ -305,20 +217,6 @@ public class LogLoader extends ProjDefs
 						
 					
 					case CREATION:
-						// see if this is the first CREATION event after
-						// the start of time range. If so, create a block
-						// based on the lastBeginEvent and attach the CREATION
-						// event to that block.
-						if ((lastBeginEvent != null) &&
-								(lastBeginEvent.type ==BEGIN_PROCESSING)) {
-							TE = new TimelineEvent(lastBeginEvent.time,
-									End,
-									lastBeginEvent.entry,
-									lastBeginEvent.pe);
-							timeline.add(TE);
-							isProcessing = true;
-						}
-						lastBeginEvent = null;
 						tempte = false;
 						//Start a new dummy event
 						if (TE == null) { 
@@ -337,21 +235,6 @@ public class LogLoader extends ProjDefs
 						}
 						break;
 					case CREATION_BCAST:
-						// see if this is the first CREATION_BCAST event 
-						// after the start of time range. If so, create a 
-						// block based on the lastBeginEvent and attach 
-						// the CREATION event to that block.
-						if ((lastBeginEvent != null) &&
-								(lastBeginEvent.type ==
-									BEGIN_PROCESSING)) {
-							TE = new TimelineEvent(lastBeginEvent.time,
-									End,
-									lastBeginEvent.entry,
-									lastBeginEvent.pe);
-							timeline.add(TE);
-							isProcessing = true;
-						}
-						lastBeginEvent = null;
 						tempte = false;
 						if (TE == null) {
 							TE = new TimelineEvent(LE.time,
@@ -369,21 +252,6 @@ public class LogLoader extends ProjDefs
 						}
 						break;
 					case CREATION_MULTICAST:
-						// see if this is the first CREATION_MULTICAST event 
-						// after
-						// the start of time range. If so, create a block
-						// based on the lastBeginEvent and attach the CREATION
-						// event to that block.
-						if ((lastBeginEvent != null) &&
-								(lastBeginEvent.type ==BEGIN_PROCESSING)) {
-							TE = new TimelineEvent(lastBeginEvent.time,
-									End,
-									lastBeginEvent.entry,
-									lastBeginEvent.pe);
-							timeline.add(TE);
-							isProcessing = true;
-						}
-						lastBeginEvent = null;
 						tempte = false;
 						if (TE == null) {
 							TE = new TimelineEvent(LE.time,
@@ -486,21 +354,6 @@ public class LogLoader extends ProjDefs
 						}
 						break;
 					case BEGIN_PACK:
-						// see if this is the first BEGIN_PACK event 
-						// after
-						// the start of time range. If so, create a block
-						// based on the lastBeginEvent and attach the PACK
-						// event to that block.
-						if ((lastBeginEvent != null) &&
-								(lastBeginEvent.type ==BEGIN_PROCESSING)) {
-							TE = new TimelineEvent(lastBeginEvent.time,
-									End,
-									lastBeginEvent.entry,
-									lastBeginEvent.pe);
-							timeline.add(TE);
-							isProcessing = true;
-						}
-						lastBeginEvent = null;
 						// Start a new dummy event
 						if (TE == null) {
 							TE = new TimelineEvent(LE.time,
@@ -522,68 +375,31 @@ public class LogLoader extends ProjDefs
 						}
 						break;
 					case BEGIN_IDLE:
-						lastBeginEvent = null;
 						if (MainWindow.IGNORE_IDLE) {
 							break;
+						}
+						if (TE != null) {
+							closeBlock(TE, LE, timeline, minEntryDuration);
 						}
 						TE = new TimelineEvent(LE.time,
-								Long.MAX_VALUE,
+								End,
 								Analysis.IDLE_ENTRY_POINT,-1); 
 						timeline.add(TE);
-						break;
-					case END_IDLE:
-						if (MainWindow.IGNORE_IDLE) {
-							break;
-						}
-						// see if this is the first CREATION_MULTICAST event 
-						// after
-						// the start of time range. If so, create a block
-						// based on the lastBeginEvent and attach the CREATION
-						// event to that block.
-						if ((lastBeginEvent != null) &&
-								(lastBeginEvent.type == BEGIN_IDLE)) {
-							TE = new TimelineEvent(lastBeginEvent.time,
-									End,
-									Analysis.IDLE_ENTRY_POINT, -1);
-							timeline.add(TE);
-							isProcessing = true;
-						}
-						lastBeginEvent = null;
-						if (TE != null) {   
-							TE.EndTime = LE.time;
-							// If the entry was not long enough, remove it from the timeline
-							if(TE.EndTime - TE.BeginTime < minEntryDuration){
-								timeline.removeLast();
-							}
-						}
-						TE=null;
 						break;
 					}
 				}
 				LE = reader.nextEvent(LE);
-				// this will
-				// END COMPUTATION event.
-				if (LE.entry != Analysis.IDLE_ENTRY_POINT) {
-					if (LE.time > End) {
-						break;
-					}
-				}
 			}
 
-			// check to see if we are stopping in the middle of a message.
+			// check to see if we are stopping in the middle of a block.
 			// if so, we need to keep reading to get its end time
 			while (TE != null) {
-				if (LE.entry != Analysis.IDLE_ENTRY_POINT) {
-					if (LE.type == END_PROCESSING) {
-						TE.EndTime = LE.time;
-						// If the entry was not long enough, remove it from the timeline
-						if(TE.EndTime - TE.BeginTime < minEntryDuration){
-							timeline.removeLast();
-						}
-						TE=null;
-					}
+				if (LE.entry != Analysis.IDLE_ENTRY_POINT && endsBlock(LE, TE)) {
+					closeBlock(TE, LE, timeline, minEntryDuration);
+					TE = null;
+				} else {
+					LE = reader.nextEvent();
 				}
-				LE = reader.nextEvent();
 			}
 		} catch (EndOfLogSuccess e) { 
 			/* Reached end of the log file */ 
@@ -599,6 +415,41 @@ public class LogLoader extends ProjDefs
 		}		
 		
 		
+	}
+
+	/** Does this event end the given open block? A begin event does, as blocks do not
+	 *  nest, and so does the end of tracing: nothing is known about the time after it. */
+	private static boolean endsBlock(LogEntry LE, TimelineEvent TE) {
+		switch (LE.type) {
+		case BEGIN_PROCESSING:
+		case BEGIN_IDLE:
+		case END_TRACE:
+		case END_COMPUTATION:
+			return true;
+		case END_PROCESSING:
+			return TE.EntryPoint != Analysis.IDLE_ENTRY_POINT;
+		case END_IDLE:
+			return TE.EntryPoint == Analysis.IDLE_ENTRY_POINT;
+		default:
+			return false;
+		}
+	}
+
+	/** End the open block, which is the last one in the timeline, at the given event.
+	 *  A block shorter than minEntryDuration is removed. */
+	private static void closeBlock(TimelineEvent TE, LogEntry LE, Deque<TimelineEvent> timeline, long minEntryDuration) {
+		TE.EndTime = LE.time;
+		if (LE.type == END_PROCESSING) {
+			TE.cpuEnd = LE.cpuEndTime;
+			for (int i = 0; i<TE.numPapiCounts; i++) {
+				TE.papiCounts[i] = LE.perfCounts[i] -
+				TE.papiCounts[i];
+			}
+		}
+		TE.compactLists();
+		if(TE.EndTime - TE.BeginTime < minEntryDuration){
+			timeline.removeLast();
+		}
 	}
 	
 }

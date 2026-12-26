@@ -579,8 +579,11 @@ public class Data implements ColorUpdateNotifier, EntryMethodVisibility
 
 			int n = determineNumNestedIDs();
 			// Only show nestedIDs if there are at least two of them
-			if (n > 0)
-				numNestedIDs = n;
+			numNestedIDs = (n > 1) ? n : -1;
+
+			// The user events were just reloaded, so they have no rows yet
+			if (drawNestedUserEventRows)
+				assignUserEventRows();
 
 			for (int e=0; e<MainWindow.runObject[myRun].getNumUserEntries(); e++) {
 				entries[e] = 0;
@@ -2011,18 +2014,28 @@ public class Data implements ColorUpdateNotifier, EntryMethodVisibility
 
 	// Determine how many rows are needed for displaying nested bracketed user
 	// events, in case nested threads are used (e.g. virtual AMPI ranks).
+	// Each PE has one row for each nested ID that it has events for.
 	private int determineUserEventNestingsWithNestedIDs(){
-		int nestedIDs_per_pe = (int)Math.ceil(numNestedIDs / numPEs());
+		int maxRows = 0;
 
 		for (Collection<UserEventObject> c : allUserEventObjects.values()) {
+			TreeMap<Integer, Integer> rowOfID = new TreeMap<Integer, Integer>();
 			for (UserEventObject obj : c) {
-				// Notify this event of its depth in the stack, relative to
-				// the PE it is assigned to.
-				obj.setNestedRow(obj.getNestedID() % nestedIDs_per_pe);
+				// Events that are not bracketed have no nested ID
+				if (obj.getNestedID() >= 0)
+					rowOfID.put(obj.getNestedID(), 0);
 			}
+
+			int row = 0;
+			for (Map.Entry<Integer, Integer> e : rowOfID.entrySet())
+				e.setValue(row++);
+			maxRows = Math.max(maxRows, row);
+
+			for (UserEventObject obj : c)
+				obj.setNestedRow(rowOfID.getOrDefault(obj.getNestedID(), 0));
 		}
 
-		return nestedIDs_per_pe;
+		return maxRows;
 	}
 
 	/** Determine how many rows are needed for displaying nested bracketed user events. 
@@ -2075,15 +2088,19 @@ public class Data implements ColorUpdateNotifier, EntryMethodVisibility
 		return maxDepth;
 	}
 
+	/** Give each bracketed user event its row, and set the number of rows this takes */
+	private void assignUserEventRows() {
+		int rows = (numNestedIDs > 0) ? determineUserEventNestingsWithNestedIDs() : determineUserEventNestings();
+		// Without bracketed events, the other user events still need a row
+		setNumUserEventRows(Math.max(rows, 1));
+	}
+
 	/** Enable or disable the displaying of multiple rows of nested user events */
 	protected void showNestedUserEvents(boolean b) {
 
 		drawNestedUserEventRows = b;
 		if(b == true){
-			if (numNestedIDs > 0)
-				setNumUserEventRows(determineUserEventNestingsWithNestedIDs());
-			else
-				setNumUserEventRows(determineUserEventNestings());
+			assignUserEventRows();
 		} else {
 			setNumUserEventRows(1);
 		}

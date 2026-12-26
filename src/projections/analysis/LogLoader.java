@@ -183,7 +183,7 @@ public class LogLoader extends ProjDefs
 								LE.entry, LE.pe,
 								LE.msglen, LE.recvTime,
 								LE.id,LE.event,
-								LE.cpuStartTime, LE.cpuEndTime,
+								LE.cpuStartTime, LE.cpuStartTime,
 								LE.numPerfCounts,
 								LE.perfCounts);
 						timeline.add(TE);

@@ -291,11 +291,12 @@ implements PointCapableReader
 					}
 				} else {
 					// In version 9.0 and above, IDs for chare arrays have exactly as many values as they
-					// have dimensions. So if the current event corresponds to a chare array, check how
-					// many dimensions it has and read that many values
+					// have dimensions, and IDs for all other chares have four values. The rest is set to
+					// 0, since data may still hold the ID of an earlier event.
 					int dimensions = stsinfo.getEntryChareDimensionsByID(data.entry);
-					for (int i = 0; i < dimensions; i++) {
-						data.id[i] = (int) sc.nextLong();
+					int numValues = (dimensions >= 1) ? dimensions : 4;
+					for (int i = 0; i < data.id.length; i++) {
+						data.id[i] = (i < numValues) ? (int) sc.nextLong() : 0;
 					}
 				}
 			}
